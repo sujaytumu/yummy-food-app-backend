@@ -15,6 +15,8 @@ router.post('/send-receipt', paymentController.sendReceipt);               // NE
 router.get('/vendor-orders', verifyToken, paymentController.getVendorOrders); // NEW (vendor dashboard)
 router.get('/vendor-analytics', verifyToken, paymentController.getVendorAnalytics); // vendor dashboard charts
 router.get('/track/:orderId', paymentController.trackOrder);                              // NEW (customer polling)
+router.post('/cancel/:orderId', paymentController.customerCancel);                       // customer cancel + refund
+router.post('/vendor-cancel/:orderId', verifyToken, paymentController.vendorCancel);       // vendor cancel + refund
 router.patch('/order-status/:orderId', verifyToken, paymentController.updateOrderStatus); // NEW (vendor)
 
 module.exports = router;

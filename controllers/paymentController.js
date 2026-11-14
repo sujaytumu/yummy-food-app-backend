@@ -11,6 +11,7 @@ const Promo = require('../models/Promo');
 const Firm = require('../models/Firm');
 const { normalizeCode, computeDiscount } = require('../utils/promo');
 const { computeEta } = require('../utils/eta');
+const { canCancel, cleanReason } = require('../utils/cancel');
 
 // NEW: lazy init so the server still boots if env vars are missing (dotenv loads after requires in index.js)
 const getRazorpay = () => new Razorpay({
@@ -72,6 +73,7 @@ const getOrderSummary = async (req, res) => {
             deliveryStatus: order.deliveryStatus,       // NEW
             statusLabel: STATUS_LABEL[order.deliveryStatus], // NEW
             statusHistory: order.statusHistory,          // NEW
+            ...cancelInfo(order),
             ...etaFor(order)
         });
     } catch (error) {
@@ -79,6 +81,14 @@ const getOrderSummary = async (req, res) => {
         res.status(500).json({ error: "Could not load order" });
     }
 };
+
+// What the customer app needs to know about cancellation
+const cancelInfo = (order) => ({
+    cancelled: !!order.cancelledAt,
+    cancelledBy: order.cancelledBy || null,
+    refund: order.refund && order.refund.status ? { status: order.refund.status, amount: (order.refund.amount || 0) / 100 } : null,
+    canCancel: canCancel(order, 'customer')
+});
 
 // { etaAt, late } for an order (etaAt is null once delivered)
 const etaFor = (order) => computeEta({
@@ -169,6 +179,7 @@ const getVendorAnalytics = async (req, res) => {
         const orders = await Order.find({
             firm: { $in: vendor.firm },
             status: 'paid',
+            cancelledAt: null,
             paidAt: { $gte: periodStart(days) }
         }).select('paidAt createdAt amount items deliveryStatus').limit(10000).lean();
         res.status(200).json(buildAnalytics(orders, days));
@@ -188,6 +199,7 @@ const trackOrder = async (req, res) => {
             statusLabel: STATUS_LABEL[order.deliveryStatus],
             steps: STATUS_ORDER.map((s) => ({ status: s, label: STATUS_LABEL[s] })),
             statusHistory: order.statusHistory,
+            ...cancelInfo(order),
             ...etaFor(order)
         });
     } catch (error) {
@@ -211,6 +223,7 @@ const updateOrderStatus = async (req, res) => {
         if (!vendor.firm.some((f) => f.toString() === order.firm.toString())) {
             return res.status(403).json({ error: "This order does not belong to your restaurant" });
         }
+        if (order.cancelledAt) return res.status(400).json({ error: "This order was cancelled" });
         if (!canAdvance(order.deliveryStatus, status)) {
             return res.status(400).json({ error: `Cannot move status backward from "${order.deliveryStatus}" to "${status}"` });
         }
@@ -223,6 +236,94 @@ const updateOrderStatus = async (req, res) => {
     } catch (error) {
         console.error("❌ updateOrderStatus error:", error);
         res.status(500).json({ error: "Could not update status" });
+    }
+};
+
+// Refund the full amount of a paid order through Razorpay (test mode only unless live payments were deliberately allowed).
+// Never throws: the outcome is stored on the order so a failed refund can be retried.
+const refundOrder = async (order) => {
+    if (order.refund && order.refund.id) return order.refund; // already refunded - never refund twice
+    if (livePaymentsBlocked()) {
+        order.refund = { amount: order.amount, status: 'failed', error: 'Payments are in test mode only; refund not sent' };
+        return order.refund;
+    }
+    try {
+        const r = await getRazorpay().payments.refund(order.razorpayPaymentId, {
+            amount: order.amount,
+            speed: 'normal',
+            notes: { reason: 'Order cancelled', orderId: String(order._id) }
+        });
+        order.refund = { id: r.id, amount: r.amount ?? order.amount, status: r.status || 'processed' };
+    } catch (err) {
+        const msg = String(err?.error?.description || err?.message || 'Refund failed').slice(0, 200);
+        console.error('❌ refund error:', msg);
+        order.refund = { amount: order.amount, status: 'failed', error: msg };
+    }
+    return order.refund;
+};
+
+// Shared by the customer and vendor routes. `by` is 'customer' | 'vendor'.
+// The order is claimed with one atomic update (still in a cancellable state, not yet cancelled), so a status change
+// or a double tap cannot slip in between the check and the cancel.
+const cancelOrder = async (order, by, reason) => {
+    const claimed = await Order.findOneAndUpdate(
+        { _id: order._id, status: 'paid', cancelledAt: null, deliveryStatus: { $in: require('../utils/cancel').CANCEL_WINDOW[by] } },
+        { $set: { cancelledAt: new Date(), cancelledBy: by, cancelReason: cleanReason(reason) } },
+        { new: true }
+    );
+    if (!claimed) return null;
+    await refundOrder(claimed);
+    await claimed.save();
+    return claimed;
+};
+
+// POST /payment/cancel/:orderId  body: { pid, reason }   (customer; proved by the payment id, like receipts)
+const customerCancel = async (req, res) => {
+    try {
+        const order = await findPaidOrder(req.params.orderId, (req.body || {}).pid);
+        if (!order) return res.status(404).json({ error: "Order not found" });
+        if (order.cancelledAt) return res.status(200).json({ ...cancelInfo(order), message: "Already cancelled" });
+        if (!canCancel(order, 'customer')) {
+            return res.status(400).json({ error: "The restaurant has already started on this order, so it can no longer be cancelled here." });
+        }
+        const done = await cancelOrder(order, 'customer', (req.body || {}).reason);
+        if (!done) return res.status(409).json({ error: "The order just moved on and can no longer be cancelled." });
+        res.status(200).json(cancelInfo(done));
+    } catch (error) {
+        console.error("❌ customerCancel error:", error);
+        res.status(500).json({ error: "Could not cancel the order" });
+    }
+};
+
+// POST /payment/vendor-cancel/:orderId  (vendor auth)  body: { reason }
+// Also retries a refund that failed earlier.
+const vendorCancel = async (req, res) => {
+    try {
+        const vendor = await Vendor.findById(req.vendorId);
+        if (!vendor) return res.status(404).json({ error: "Vendor not found" });
+        if (!/^[a-f0-9]{24}$/i.test(req.params.orderId)) return res.status(404).json({ error: "Order not found" });
+        const order = await Order.findById(req.params.orderId);
+        if (!order || order.status !== 'paid') return res.status(404).json({ error: "Order not found" });
+        if (!vendor.firm.some((f) => f.toString() === order.firm.toString())) {
+            return res.status(403).json({ error: "This order does not belong to your restaurant" });
+        }
+        if (order.cancelledAt) {
+            if (order.refund && order.refund.status === 'failed') { // retry a failed refund
+                order.refund = undefined;
+                await refundOrder(order);
+                await order.save();
+            }
+            return res.status(200).json({ cancelled: true, refund: order.refund || null });
+        }
+        if (!canCancel(order, 'vendor')) {
+            return res.status(400).json({ error: "This order is already out for delivery or delivered, so it can't be cancelled." });
+        }
+        const done = await cancelOrder(order, 'vendor', (req.body || {}).reason);
+        if (!done) return res.status(409).json({ error: "The order just moved on and can no longer be cancelled." });
+        res.status(200).json({ cancelled: true, refund: done.refund || null });
+    } catch (error) {
+        console.error("❌ vendorCancel error:", error);
+        res.status(500).json({ error: "Could not cancel the order" });
     }
 };
 
@@ -438,4 +539,4 @@ const reportFailure = async (req, res) => {
     }
 };
 
-module.exports = { reportFailure, getPaymentConfig, isTestKey, livePaymentsBlocked, createOrder, verifyPayment, getOrderSummary, downloadReceipt, getVendorOrders, getVendorAnalytics, sendReceipt, trackOrder, updateOrderStatus };
+module.exports = { reportFailure, getPaymentConfig, isTestKey, livePaymentsBlocked, createOrder, verifyPayment, getOrderSummary, downloadReceipt, getVendorOrders, getVendorAnalytics, sendReceipt, trackOrder, updateOrderStatus, customerCancel, vendorCancel };

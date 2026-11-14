@@ -13,7 +13,7 @@ const popularFor = async (firmId) => {
         const hit = popularCache.get(String(firmId));
         if (hit && Date.now() - hit.at < POPULAR_TTL_MS) return hit.ids;
         const since = new Date(Date.now() - POPULAR_DAYS * 24 * 60 * 60 * 1000);
-        const orders = await Order.find({ firm: firmId, status: 'paid', paidAt: { $gte: since } }).select('items.product items.qty');
+        const orders = await Order.find({ firm: firmId, status: 'paid', cancelledAt: null, paidAt: { $gte: since } }).select('items.product items.qty');
         const ids = topSellers(orders);
         popularCache.set(String(firmId), { at: Date.now(), ids });
         return ids;

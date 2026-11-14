@@ -27,6 +27,11 @@ const orderSchema = new mongoose.Schema({
     paymentMethod: String,   // NEW: upi / card / netbanking / wallet ...
     paymentDetail: String,   // NEW: human readable e.g. "VISA card ending 1111", "UPI: name@bank"
     paidAt: Date,            // NEW
+    // Cancellation: the order stays status 'paid' (so receipts keep working) but is flagged cancelled.
+    cancelledAt: Date,
+    cancelledBy: { type: String, enum: ['customer', 'vendor'] },
+    cancelReason: String,
+    refund: { id: String, amount: Number, status: String, error: String }, // amount in paise; status from Razorpay, or 'failed'
     emailStatus: String,     // NEW: 'sent' | 'failed: reason' | 'skipped'
     emailSentTo: String,     // NEW
     emailCount: { type: Number, default: 0 } // NEW: how many receipt emails were sent (resend limit)

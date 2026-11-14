@@ -26,6 +26,7 @@ const buildAnalytics = (orders, days, now = new Date()) => {
     let revenue = 0, count = 0, itemsSold = 0;
 
     for (const o of orders) {
+        if (o.cancelledAt) continue; // cancelled and refunded orders are not sales
         const when = new Date(o.paidAt || o.createdAt);
         if (!(when >= start) || when > now) continue;
         const row = daily.get(istDay(when));
