@@ -7,6 +7,15 @@ const money = (n) => `Rs. ${Number(n).toFixed(2)}`;
 const istDate = (d) =>
     new Date(d || Date.now()).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata', dateStyle: 'medium', timeStyle: 'short' }) + ' IST';
 
+// NEW: short, customer-friendly refund wording for cancelled orders (used by the PDF and the email)
+const describeRefund = (order) => {
+    const amt = money((order.refund?.amount ?? order.amount) / 100);
+    const st = order.refund?.status;
+    if (st === 'processed') return `${amt} refunded`;
+    if (st === 'pending') return `${amt} refund in progress`;
+    return `${amt} refund is being processed`; // not started yet, or being retried by the restaurant
+};
+
 // Returns a PDFKit document (caller pipes + ends it)
 const buildReceiptPdf = (order) => {
     const doc = new PDFDocument({ size: 'A4', margin: 48 });
@@ -17,8 +26,9 @@ const buildReceiptPdf = (order) => {
     // ---- header
     doc.rect(0, 0, doc.page.width, 90).fill('#e15b64');
     doc.fillColor('#fff').font('Helvetica-Bold').fontSize(26).text('YUMMY', left, 28);
-    doc.font('Helvetica').fontSize(11).text('Order Receipt & Payment Confirmation', left, 58);
-    doc.font('Helvetica-Bold').fontSize(12).text('PAID', right - 60, 36, { width: 60, align: 'right' });
+    const cancelled = !!order.cancelledAt; // NEW
+    doc.font('Helvetica').fontSize(11).text(cancelled ? 'Order Receipt (order cancelled)' : 'Order Receipt & Payment Confirmation', left, 58);
+    doc.font('Helvetica-Bold').fontSize(12).text(cancelled ? 'CANCELLED' : 'PAID', right - 100, 36, { width: 100, align: 'right' });
     doc.fillColor('#000');
 
     let y = 115;
@@ -91,7 +101,7 @@ const buildReceiptPdf = (order) => {
     y += 12;
     doc.font('Helvetica-Bold').fontSize(13).fillColor('#e15b64').text('Payment information', left, y);
     y += 22;
-    label('Status', left, y);            value('Paid successfully', left, y + 12, 200);
+    label('Status', left, y);            value(cancelled ? 'Cancelled' : 'Paid successfully', left, y + 12, 200);
     label('Paid via', 260, y);           value(order.paymentDetail || order.paymentMethod || 'Razorpay', 260, y + 12, 290);
     y += 42;
     label('Payment ID', left, y);        value(order.razorpayPaymentId, left, y + 12, 200);
@@ -99,6 +109,11 @@ const buildReceiptPdf = (order) => {
     y += 42;
     label('Amount paid', left, y);       value(`${money(order.amount / 100)} (${order.currency || 'INR'})`, left, y + 12, 200);
     label('Paid on', 260, y);            value(istDate(order.paidAt || order.createdAt), 260, y + 12, 290);
+    if (cancelled) { // NEW
+        y += 42;
+        label('Cancelled on', left, y);  value(istDate(order.cancelledAt), left, y + 12, 200);
+        label('Refund', 260, y);         value(describeRefund(order), 260, y + 12, 290);
+    }
 
     // ---- footer
     doc.font('Helvetica').fontSize(9).fillColor('#888')
@@ -118,4 +133,4 @@ const buildReceiptBuffer = (order) =>
         doc.end();
     });
 
-module.exports = { buildReceiptPdf, buildReceiptBuffer };
+module.exports = { buildReceiptPdf, buildReceiptBuffer, describeRefund };

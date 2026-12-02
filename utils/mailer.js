@@ -1,5 +1,5 @@
 const { Resend } = require('resend');
-const { buildReceiptBuffer } = require('./receiptPdf');
+const { buildReceiptBuffer, describeRefund } = require('./receiptPdf');
 
 const esc = (t) => String(t ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const money = (n) => `₹${Number(n).toFixed(2)}`;
@@ -21,10 +21,11 @@ const sendReceiptEmail = async (order, to) => {
 
         const html = `
 <div style="font-family:Arial,sans-serif;max-width:520px;margin:auto;color:#222">
-  <div style="background:#e15b64;color:#fff;padding:16px 20px;border-radius:8px 8px 0 0"><h2 style="margin:0">YUMMY</h2><div>Payment successful</div></div>
+  <div style="background:#e15b64;color:#fff;padding:16px 20px;border-radius:8px 8px 0 0"><h2 style="margin:0">YUMMY</h2><div>${order.cancelledAt ? 'Order cancelled' : 'Payment successful'}</div></div>
   <div style="border:1px solid #eee;border-top:none;padding:20px;border-radius:0 0 8px 8px">
     <p>Hi ${esc(order.customer?.name || 'there')}, thanks for your order from <b>${esc(order.firm?.firmName || 'your restaurant')}</b>.</p>
     <p style="margin:4px 0">Order <b>#${shortId}</b></p>
+    ${order.cancelledAt ? `<p style="margin:4px 0;color:#b91c1c"><b>This order was cancelled.</b> ${esc(describeRefund(order))}.</p>` : ''}
     <table style="width:100%;border-collapse:collapse;border-top:1px solid #eee;border-bottom:1px solid #eee">${rows}
       <tr><td style="padding:8px 0;font-weight:bold">Total paid</td><td style="padding:8px 0;text-align:right;font-weight:bold">${money(order.amount / 100)}</td></tr>
     </table>

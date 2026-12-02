@@ -469,9 +469,26 @@ const verifyPayment = async (req, res) => {
         }
 
         if (!valid) {
-            order.status = 'failed';
-            await order.save();
+            // SECURITY: only an order that was never paid may be marked failed. Before this, anyone who knew an
+            // order id could send a bogus signature and flip a PAID order to "failed".
+            if (order.status === 'created') {
+                order.status = 'failed';
+                await order.save();
+            }
             return res.status(400).json({ error: "Payment verification failed" });
+        }
+
+        // Idempotent: a repeated verify (double tap, retry after a flaky network, replayed request) must not rewrite the
+        // paid time, re-run side effects or send the receipt email again.
+        if (order.status === 'paid') {
+            return res.status(200).json({
+                message: "Payment verified",
+                orderId: order._id,
+                paymentId: order.razorpayPaymentId,
+                emailSent: order.emailStatus === 'sent',
+                emailTo: order.emailSentTo || order.customer?.email || '',
+                emailError: ''
+            });
         }
 
         const firstPaid = order.status !== 'paid';
