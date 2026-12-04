@@ -61,4 +61,5 @@ app.use('/uploads', express.static('uploads'));
 // ✅ Start server
 app.listen(PORT, () => {
   console.log(`Server started and running at ${PORT}`);
+  require('./utils/razorpayCheck').checkRazorpayKeys(); // NEW: logs whether the Razorpay keys work
 });

@@ -5,6 +5,7 @@ const Order = require('../models/Order');
 const Vendor = require('../models/Vendor');
 const { buildReceiptPdf } = require('../utils/receiptPdf');
 const { sendReceiptEmail, EMAIL_RE } = require('../utils/mailer'); // NEW
+const { checkRazorpayKeys, getKeyState } = require('../utils/razorpayCheck'); // NEW
 const { STATUS_ORDER, STATUS_LABEL, canAdvance } = require('../utils/orderStatus'); // NEW
 const { buildAnalytics, periodStart } = require('../utils/analytics');
 const Promo = require('../models/Promo');
@@ -335,7 +336,7 @@ const livePaymentsBlocked = () => !isTestKey() && process.env.ALLOW_LIVE_PAYMENT
 
 // GET /payment/config -> lets the frontends show test-payment help (no secrets)
 const getPaymentConfig = (req, res) => {
-    res.status(200).json({ testMode: isTestKey(), blocked: livePaymentsBlocked() });
+    res.status(200).json({ testMode: isTestKey(), blocked: livePaymentsBlocked(), keys: getKeyState().status }); // keys: ok | invalid | missing | error | unknown
 };
 
 const createOrder = async (req, res) => {
@@ -438,6 +439,12 @@ const createOrder = async (req, res) => {
         console.error("❌ createOrder error:", error);
         // NEW: pass Razorpay's own reason (e.g. "Amount exceeds maximum amount allowed.") to the client
         const rzpMsg = error?.error?.description;
+        // NEW: Razorpay refusing OUR keys is a server setup problem, not something the customer did - say so clearly and re-check
+        if (error?.statusCode === 401 || /authentication failed/i.test(rzpMsg || '')) {
+            console.error('[razorpay] AUTH FAILED while creating an order: RAZORPAY_KEY_ID / RAZORPAY_KEY_SECRET on the server are not accepted by Razorpay');
+            checkRazorpayKeys();
+            return res.status(503).json({ error: "Payments are temporarily unavailable (the payment keys on the server are not accepted by Razorpay). Please try again later." });
+        }
         if (rzpMsg) {
             return res.status(400).json({ error: rzpMsg });
         }
